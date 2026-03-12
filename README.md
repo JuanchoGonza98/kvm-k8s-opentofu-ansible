@@ -1,5 +1,7 @@
 # Kubernetes Homelab: KVM/libvirt + OpenTofu + Ansible (lab.local)
-
+Requerimientos minimos:
+ - Yo lo hice sobre mi pc donde tengo 16Gb de RAM usando Ubuntu 24.04
+   Obs: Hacerlo a medida de lo que tengas de recursos, puedes editar en main.tf cuanto consume pero hay un minimo que se requiere de al menos 2GB por worker y 4Gb para CP.
 Este repositorio contiene el código y playbooks para levantar un laboratorio Kubernetes reproducible:
 
 - 1 control-plane (`cp1`)
@@ -64,5 +66,5 @@ chmod 600 ~/.kube/rbaclab-config
 
 export KUBECONFIG=~/.kube/rbaclab-config
 kubectl get nodes -o wide
-Capturas
+Listo, ya podes administrar tu cluster de k8s desde mi pc sin necesidad de ingresar al control plane.
 
