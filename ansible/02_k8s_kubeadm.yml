@@ -1,0 +1,148 @@
+- name: Kubernetes prerequisites on cp1/w1/w2
+  hosts: cp1,w1,w2
+  become: true
+  tasks:
+    - name: Disable swap (runtime)
+      command: swapoff -a
+      changed_when: false
+      failed_when: false
+
+    - name: Disable swap (fstab)
+      replace:
+        path: /etc/fstab
+        regexp: '^([^#].*\sswap\s.*)$'
+        replace: '# \1'
+
+    - name: Kernel modules config
+      copy:
+        dest: /etc/modules-load.d/k8s.conf
+        mode: "0644"
+        content: |
+          overlay
+          br_netfilter
+
+    - name: Load modules
+      shell: |
+        modprobe overlay
+        modprobe br_netfilter
+      args:
+        executable: /bin/bash
+
+    - name: Sysctl config
+      copy:
+        dest: /etc/sysctl.d/99-k8s.conf
+        mode: "0644"
+        content: |
+          net.bridge.bridge-nf-call-iptables  = 1
+          net.bridge.bridge-nf-call-ip6tables = 1
+          net.ipv4.ip_forward                 = 1
+
+    - name: Apply sysctl
+      command: sysctl --system
+      changed_when: false
+
+    - name: Install base deps
+      apt:
+        name:
+          - ca-certificates
+          - curl
+          - gpg
+          - apt-transport-https
+        state: present
+        update_cache: true
+
+    - name: Install containerd
+      apt:
+        name: containerd
+        state: present
+
+    - name: Configure containerd (SystemdCgroup)
+      shell: |
+        mkdir -p /etc/containerd
+        containerd config default > /etc/containerd/config.toml
+        sed -i 's/SystemdCgroup = false/SystemdCgroup = true/' /etc/containerd/config.toml
+        systemctl enable --now containerd
+        systemctl restart containerd
+      args:
+        executable: /bin/bash
+
+    - name: Add Kubernetes apt repo (v1.29 stable)
+      shell: |
+        mkdir -p /etc/apt/keyrings
+        curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.29/deb/Release.key | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+        echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.29/deb/ /" > /etc/apt/sources.list.d/kubernetes.list
+        apt-get update
+      args:
+        executable: /bin/bash
+
+    - name: Install kubelet/kubeadm/kubectl
+      apt:
+        name: [kubelet, kubeadm, kubectl]
+        state: present
+
+    - name: Hold Kubernetes packages
+      shell: |
+        apt-mark hold kubelet kubeadm kubectl
+        systemctl enable --now kubelet
+      args:
+        executable: /bin/bash
+
+- name: Init control plane (cp1)
+  hosts: cp1
+  become: true
+  tasks:
+    - name: kubeadm init
+      shell: |
+        kubeadm init --pod-network-cidr=10.244.0.0/16
+      args:
+        executable: /bin/bash
+        creates: /etc/kubernetes/admin.conf
+
+    - name: Setup kubeconfig for dev
+      become_user: dev
+      shell: |
+        mkdir -p ~/.kube
+        sudo cp /etc/kubernetes/admin.conf ~/.kube/config
+        sudo chown $(id -u):$(id -g) ~/.kube/config
+      args:
+        executable: /bin/bash
+
+    - name: Install Flannel CNI
+      become_user: dev
+      shell: |
+        kubectl apply -f https://github.com/flannel-io/flannel/releases/latest/download/kube-flannel.yml
+      args:
+        executable: /bin/bash
+
+    - name: Get join command
+      shell: kubeadm token create --print-join-command
+      register: join_cmd
+
+    - name: Save join script
+      copy:
+        dest: /tmp/join.sh
+        mode: "0700"
+        content: "{{ join_cmd.stdout }}"
+
+- name: Join workers (w1/w2)
+  hosts: w1,w2
+  become: true
+  tasks:
+    - name: Fetch join script from cp1
+      delegate_to: cp1
+      fetch:
+        src: /tmp/join.sh
+        dest: /tmp/join.sh
+        flat: true
+
+    - name: Copy join script to worker
+      copy:
+        src: /tmp/join.sh
+        dest: /tmp/join.sh
+        mode: "0700"
+
+    - name: Run join
+      shell: /tmp/join.sh
+      args:
+        executable: /bin/bash
+        creates: /etc/kubernetes/kubelet.conf

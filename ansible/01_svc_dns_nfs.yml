@@ -1,0 +1,86 @@
+- name: DNS (Bind9) + NFS on svc1
+  hosts: svc1
+  become: true
+  vars:
+    lab_domain: "lab.local"
+    lab_cidr: "192.168.100.0/24"
+    dns_ip: "192.168.100.210"
+    records:
+      - { name: "svc1", ip: "192.168.100.210" }
+      - { name: "cp1",  ip: "192.168.100.211" }
+      - { name: "w1",   ip: "192.168.100.212" }
+      - { name: "w2",   ip: "192.168.100.213" }
+  tasks:
+    - name: Fix netplan file permissions (avoid warnings)
+      file:
+        path: /etc/netplan/01-lab.yaml
+        mode: "0600"
+      ignore_errors: true
+
+    - name: Ensure qemu-guest-agent is started (optional)
+      systemd:
+        name: qemu-guest-agent
+        state: started
+      ignore_errors: true
+
+    - name: Configure bind9 options
+      copy:
+        dest: /etc/bind/named.conf.options
+        mode: "0644"
+        content: |
+          options {
+            directory "/var/cache/bind";
+            recursion yes;
+            allow-recursion { {{ lab_cidr }}; };
+            listen-on { any; };
+            allow-query { any; };
+            forwarders { 1.1.1.1; 8.8.8.8; };
+            dnssec-validation auto;
+          };
+
+    - name: Configure zone
+      copy:
+        dest: /etc/bind/named.conf.local
+        mode: "0644"
+        content: |
+          zone "{{ lab_domain }}" {
+            type master;
+            file "/etc/bind/db.{{ lab_domain }}";
+          };
+
+    - name: Write zone file
+      copy:
+        dest: "/etc/bind/db.{{ lab_domain }}"
+        mode: "0644"
+        content: |
+          $TTL 86400
+          @ IN SOA svc1.{{ lab_domain }}. admin.{{ lab_domain }}. (
+            2026031201 3600 1800 604800 86400 )
+          @   IN NS  svc1.{{ lab_domain }}.
+          {% for r in records %}
+          {{ r.name }} IN A {{ r.ip }}
+          {% endfor %}
+
+    - name: Restart bind9
+      systemd:
+        name: bind9
+        state: restarted
+        enabled: true
+
+    - name: Create NFS export dir
+      file:
+        path: /srv/nfs/k8s
+        state: directory
+        mode: "0777"
+
+    - name: Configure exports
+      copy:
+        dest: /etc/exports
+        mode: "0644"
+        content: |
+          /srv/nfs/k8s {{ lab_cidr }}(rw,sync,no_subtree_check,no_root_squash)
+
+    - name: Reload exports + restart nfs
+      shell: |
+        exportfs -ra
+        systemctl restart nfs-kernel-server

@@ -1,0 +1,2 @@
+base_image_path = "/home/juanchogonza98/lab-kvm-k8s/infra/ubuntu.qcow2"
+ssh_pubkey      = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICRlmHEfTFv5jYrE8YjMv7hxDJGLuX6jn3Z7vyttl8e/ juanchogonza98@juanchogonza98-B450M-DS3H"
